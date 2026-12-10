@@ -1,20 +1,20 @@
 ---
 name: init-deep
 description: Use when generating hierarchical AGENTS.md knowledge base.
-version: 1.1.0
+version: 1.2.0
 author: Yuki
 license: MIT
 metadata:
   hermes:
     tags: [agents-md, documentation, project-knowledge, structure, code-map]
     category: software-development
-    related_skills: [plan]
+    related_skills: [plan, hermes-specialist-fleet, codegraph-first]
 ---
 
 # /init-deep — Hierarchical AGENTS.md Generator
 
 Generate AGENTS.md berjenjang: root (full treatment) + subdirectory yang complexity-scored.
-Discovery jalan paralel (`delegate_task` + codegraph), bukan sequential.
+Discovery jalan paralel (`specialist_explore` + codegraph), bukan sequential.
 
 ## When to Use
 
@@ -34,12 +34,15 @@ Mode create-new   # --create-new: baca existing dulu (preserve context) → baru
 
 ## Prerequisites
 
-- `delegate_task` tersedia (max **3 concurrent** — batas user ini; kalau butuh >3 explore task,
-  jalanin batch ≤3 berurutan).
+- `specialist_explore` tersedia (profile `explorer`: read-only, timeout default 1800s). Slot pool
+  default **4** — task ke-5 balik `at capacity` (exit 75), bukan antre. Batch ≤4, tunggu hasil,
+  lanjut batch berikutnya.
 - `todo_list` dipakai buat tracking phase.
-- CodeGraph MCP aktif (optional, SUPPLEMENT buat semantic search / blast radius). Kalau gak ada,
+- Plugin `codegraph` aktif (optional, SUPPLEMENT buat semantic search / blast radius). Kalau gak ada,
   fallback ke `search_files` + `read_file` manual.
-- Repo target: cek dulu kalau `codegraph init` udah jalan (folder `.codegraph/`).
+- Repo target: cek dulu kalau `codegraph init` udah jalan (folder `.codegraph/`). Kalau belum,
+  **orchestrator yang init** — beberapa explore dispatch paralel yang nge-init barengan rebutan
+  DB yang sama.
 - Plugin `agents-md-injector` (optional): kalau enabled, AGENTS.md terdekat otomatis di-inject ke
   hasil `read_file` / `search_files` / `terminal`. File hasil generate langsung kepakai tanpa
   setup tambahan.
@@ -50,23 +53,27 @@ Mode create-new   # --create-new: baca existing dulu (preserve context) → baru
 
 **1. Mark todo: `discovery` in_progress** via `todo_list`.
 
-**2. Fire explore agents SEGERA** (jangan nunggu analisis manual) — batch ≤3 via `delegate_task`,
-masing-masing fokus:
+**2. Fire explore agents SEGERA** (jangan nunggu analisis manual) — dispatch `specialist_explore`
+paralel, tiap task satu area. Profile `explorer` read-only, output selalu `<analysis>` +
+`<results>` dengan path absolut:
 
 ```
 Batch 1:
-- "Explore project structure: PREDICT standard patterns utk bahasa yang dideteksi → REPORT cuma deviations"
-- "Find entry points: FIND main files → REPORT non-standard organization"
-- "Find conventions: FIND config files (.eslintrc, pyproject.toml, .editorconfig, .config) → REPORT project-specific rules"
+- "Struktur project: PREDICT pola standar utk bahasa yang terdeteksi → laporkan HANYA deviation"
+- "Entry points: temukan main file → laporkan organisasi non-standar"
+- "Conventions: baca config (.eslintrc, pyproject.toml, .editorconfig) → laporkan aturan project-specific"
 
 Batch 2 (kalau perlu):
-- "Find anti-patterns: FIND 'DO NOT', 'NEVER', 'ALWAYS', 'DEPRECATED' comments → LIST forbidden patterns"
-- "Explore build/CI: FIND .github/workflows, Makefile, build scripts → REPORT non-standard patterns"
-- "Find test patterns: FIND test configs, test structure → REPORT unique conventions"
+- "Anti-patterns: cari komentar 'DO NOT', 'NEVER', 'ALWAYS', 'DEPRECATED' → list forbidden patterns"
+- "Build/CI: baca .github/workflows, Makefile, build script → laporkan pola non-standar"
+- "Test patterns: baca test config + struktur test → laporkan konvensi unik"
 ```
 
-Kasih `context` yang self-contained: path repo absolut, bahasa utama, batasan (jangan sentuh
-vendored dir), output format.
+Tiap `task` **self-contained**: specialist nggak lihat percakapan ini dan cuma punya skill kurasi
+rolenya. Wajib ada path repo absolut, bahasa utama, batasan (jangan sentuh vendored dir), dan
+format output (`<analysis>` + `<results>` dengan path absolut). Kirim `repo=<path absolut>` +
+`background: true` biar main session tetap bisa kerja sambil nunggu; simpan handle `proc_xxx`,
+kasih `task_id` kalau run-nya perlu di-retry idempotent.
 
 **3. Dynamic spawning** — ukur skala project dulu, spawn tambahan sesuai:
 
@@ -77,14 +84,14 @@ large_files=$(find . -type f \( -name "*.py" -o -name "*.ts" -o -name "*.js" \) 
 max_depth=$(find . -type d -not -path '*/.git/*' -not -path '*/.venv/*' -not -path '*/node_modules/*' -not -path '*/tmp/*' | awk -F/ '{print NF}' | sort -rn | head -1)
 ```
 
-| Faktor | Threshold | Explore task tambahan |
+| Faktor | Threshold | `specialist_explore` tambahan |
 |---|---|---|
 | total_files > 100 | +1 per 100 files | "Large file analysis: FIND files >500 lines, REPORT complexity hotspots" |
 | total_lines > 10k | +1 per 10k | "Deep modules: FIND hidden patterns di depth dalam" |
 | max_depth ≥ 4 | +2 | "Cross-cutting: FIND shared utilities antar dir" |
 | Monorepo | +1 per package/workspace | "Per-package conventions" |
 
-**4. Main session (sambil nunggu delegate):**
+**4. Main session (sambil explore jalan di background):**
 
 - **Structural bash**:
   ```bash
@@ -96,10 +103,12 @@ max_depth=$(find . -type d -not -path '*/.git/*' -not -path '*/.venv/*' -not -pa
   Mode `--create-new`: baca SEMUA dulu, terus hapus, baru regenerate.
 - **Codegraph explore** (parallel): entry points (`main.py`, `app.py`, `src/index.ts`), key symbols
   (`class`, `interface`, `function`), centrality top exports — pakai
-  `mcp__codegraph__codegraph_explore(query=..., projectPath=<repo absolut>)`.
+  `codegraph(mode="explore", query=..., repo=<repo absolut>)`.
 
-**5. Collect hasil delegate_task** (balik sendiri). Merge: bash + codegraph + existing + explore
-findings. **Mark `discovery` completed.**
+**5. Collect hasil explore** (datang lewat notifikasi `proc_xxx`; `specialist_status(handle)` kalau
+perlu poll). **Baca report-nya**, jangan cuma status: tiap report wajib `<analysis>` + `<results>`
+dengan path absolut. Merge: bash + codegraph + existing + explore findings. **Mark `discovery`
+completed.**
 
 ### Phase 2: Scoring & Location Decision
 
@@ -262,13 +271,19 @@ Hierarchy:
 6. **Generic content** — "be careful", "use best practices" = sampah. Buang.
 7. **Fabricated numbers** — jangan nulis commit SHA / line count / symbol yang gak dicek beneran. Cek via git + codegraph dulu.
 8. **Lupa existing context di mode create-new** — baca existing DULU, baru delete & regenerate.
-9. **delegate_task max 3 concurrent** — kalau butuh >3 explore task, batch ≤3, tunggu hasil, lanjut batch berikutnya.
-10. **Codegraph query salah project** — kasih `projectPath` eksplisit kalau lagi di repo lain.
+9. **Slot pool explorer = 4** — dispatch ke-5 balik `at capacity` (exit 75), bukan antre. Batch ≤4,
+tunggu notifikasi, lanjut batch berikutnya.
+10. **Codegraph query salah project** — kasih `repo` eksplisit kalau lagi di repo lain.
+11. **Jangan pakai `delegate_task` buat discovery** — `delegate_task` nggak baca config profile,
+nggak punya `model` override, dan routing-nya lewat `delegation.model` yang bisa nyasar ke
+provider/tier lain. Selalu `specialist_explore` langsung.
+12. **Report explore cuma self-report** — klaim "sudah dicek" bukan bukti. Angka/commit/path yang
+masuk AGENTS.md tetap diverifikasi sendiri lewat git + codegraph sebelum ditulis.
 
 ## Verification Checklist
 
 - [ ] `todo_list` dipakai: discovery → scoring → generate → review, semua marked completed
-- [ ] Explore agents di-fire duluan (paralel), hasilnya ke-merge
+- [ ] `specialist_explore` di-fire duluan (paralel, background), report-nya dibaca dan di-merge
 - [ ] Existing AGENTS.md ke-baca sebelum ditulis (mode update & create-new)
 - [ ] Scoring matrix dipakai buat mutusin lokasi (bukan asal pilih)
 - [ ] Root: 50-150 lines, semua section sesuai template, angka real
